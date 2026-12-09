@@ -1,0 +1,13 @@
+name = "binedon-moviebox-test"
+main = "src/index.js"
+compatibility_date = "2026-12-08"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[observability]
+enabled = true
+
+[vars]
+MOVIEBOX_GATEWAY_ENABLED = "true"

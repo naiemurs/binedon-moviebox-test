@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080b12">
+  <meta name="description" content="Binedon MovieBox test website with TMDB catalog and Korean drama category.">
+  <title>Binedon — MovieBox Test</title>
+  <link rel="preconnect" href="https://image.tmdb.org">
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+  <script defer src="https://cdn.dashjs.org/latest/dash.all.min.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="#home" aria-label="Binedon home">
+        <span class="brand-mark">B</span>
+        <span class="brand-name">BINEDON</span>
+        <span class="brand-tag">TEST LAB</span>
+      </a>
+      <nav class="main-nav" id="mainNav" aria-label="Main categories">
+        <button class="nav-link active" data-category="home">Home</button>
+        <button class="nav-link" data-category="movies">Movies</button>
+        <button class="nav-link" data-category="series">Series</button>
+        <button class="nav-link nav-korea" data-category="kdrama">K-Drama</button>
+        <button class="nav-link" data-category="korean-movies">K-Movies</button>
+        <button class="nav-link" data-category="cdrama">C-Drama</button>
+        <button class="nav-link" data-category="bollywood">Bollywood</button>
+        <button class="nav-link" data-category="hollywood">Hollywood</button>
+        <button class="nav-link" data-category="anime">Anime</button>
+      </nav>
+      <div class="top-actions">
+        <span class="api-status" id="apiStatus"><i></i> Checking API</span>
+        <button class="icon-button" id="mobileSearchButton" aria-label="Focus search">⌕</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero" id="hero">
+        <div class="hero-backdrop" id="heroBackdrop"></div>
+        <div class="hero-shade"></div>
+        <div class="hero-content">
+          <div class="eyebrow"><span class="eyebrow-dot"></span> STREAMING TEST ENVIRONMENT</div>
+          <h1 id="heroTitle">Discover your<br><span>next favourite.</span></h1>
+          <p id="heroOverview">Search movies and series, match them with MovieBox sources, and test playback from one place.</p>
+          <div class="hero-buttons">
+            <button class="primary-button" id="heroExplore">Explore titles <span>→</span></button>
+            <button class="secondary-button" id="heroKDrama">Explore K-Drama</button>
+          </div>
+          <div class="hero-meta"><span>TMDB CATALOG</span><b>•</b><span>MOVIEBOX RESOLVER</span><b>•</b><span>HLS / DASH / MP4</span></div>
+        </div>
+        <div class="hero-count"><span>01</span><i></i><span>TEST BUILD</span></div>
+      </section>
+
+      <section class="search-section" id="searchSection">
+        <div class="section-heading search-heading">
+          <div>
+            <div class="section-kicker">FIND SOMETHING TO WATCH</div>
+            <h2>Search the library</h2>
+          </div>
+          <span class="muted-label">TMDB metadata · MovieBox source lookup</span>
+        </div>
+        <form class="search-form" id="searchForm">
+          <span class="search-symbol">⌕</span>
+          <input id="searchInput" type="search" autocomplete="off" placeholder="Search a movie, series or Korean drama…" aria-label="Search titles">
+          <button type="submit">Search <span>→</span></button>
+        </form>
+        <div class="search-hint">Try: Moving, Queen of Tears, Lovely Runner, The Glory, or any movie title.</div>
+      </section>
+
+      <section class="catalog-section" id="catalogSection">
+        <div class="section-heading">
+          <div>
+            <div class="section-kicker" id="catalogKicker">CURATED FOR YOU</div>
+            <h2 id="catalogTitle">Trending now</h2>
+          </div>
+          <div class="catalog-controls">
+            <span class="result-count" id="resultCount"></span>
+            <button class="text-button" id="refreshButton">Refresh ↻</button>
+          </div>
+        </div>
+        <div class="loading-state" id="loadingState"><span class="loader"></span><span>Loading titles…</span></div>
+        <div class="empty-state hidden" id="emptyState">No titles found. Try another search.</div>
+        <div class="movie-grid" id="movieGrid"></div>
+      </section>
+
+      <section class="kdrama-feature">
+        <div class="kdrama-copy">
+          <div class="section-kicker">KOREAN STORIES, ALWAYS INCLUDED</div>
+          <h2>Your K-Drama<br><span>corner.</span></h2>
+          <p>Browse Korean television series by popularity, open a title, match it with MovieBox, and test season-by-season playback.</p>
+          <button class="outline-button" id="kdramaFeatureButton">Browse K-Drama <span>→</span></button>
+        </div>
+        <div class="kdrama-art" aria-hidden="true">
+          <div class="art-card art-card-back"></div>
+          <div class="art-card art-card-front"><span>KR</span><b>STORIES<br>THAT STAY</b><small>K-DRAMA COLLECTION</small></div>
+          <div class="art-orbit"></div>
+        </div>
+      </section>
+
+      <section class="notice-strip">
+        <span class="notice-icon">i</span>
+        <p><strong>Test build:</strong> MovieBox endpoints are third-party and may change. Playback availability depends on the upstream source and your access rights. This site does not bypass DRM or paid access controls.</p>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-brand"><span class="brand-mark small">B</span><span>BINEDON <small>TEST LAB</small></span></div>
+      <span>TMDB metadata · MovieBox source test · Not affiliated with MovieBox or TMDB</span>
+      <span class="footer-version">BUILD 1.0.0</span>
+    </footer>
+  </div>
+
+  <div class="modal-backdrop hidden" id="detailModal" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+    <div class="detail-dialog">
+      <button class="modal-close" data-close="detailModal" aria-label="Close">×</button>
+      <div class="detail-hero" id="detailHero">
+        <div class="detail-hero-shade"></div>
+        <div class="detail-info">
+          <div class="section-kicker" id="detailKicker">TITLE DETAILS</div>
+          <h2 id="detailTitle">Title</h2>
+          <div class="detail-meta" id="detailMeta"></div>
+          <p id="detailOverview"></p>
+          <div class="detail-actions">
+            <button class="primary-button" id="findMovieBoxButton">Find MovieBox source <span>→</span></button>
+            <button class="secondary-button" id="detailCloseButton">Close</button>
+          </div>
+        </div>
+      </div>
+      <div class="source-panel">
+        <div class="source-heading">
+          <div><div class="section-kicker">UPSTREAM SOURCE MATCH</div><h3>MovieBox results</h3></div>
+          <span class="source-status" id="sourceStatus">Not searched</span>
+        </div>
+        <div class="source-results" id="sourceResults"><div class="source-placeholder">Choose “Find MovieBox source” to search this title on MovieBox.</div></div>
+        <div class="episode-panel hidden" id="episodePanel">
+          <div class="source-heading"><div><div class="section-kicker">SERIES PLAYBACK</div><h3>Choose episode</h3></div></div>
+          <div class="episode-controls">
+            <label>Season<select id="seasonSelect"></select></label>
+            <label>Episode<select id="episodeSelect"></select></label>
+            <button class="primary-button" id="resolveButton">Load streams <span>→</span></button>
+          </div>
+          <div class="stream-results" id="streamResults"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop player-backdrop hidden" id="playerModal" role="dialog" aria-modal="true" aria-label="Video player">
+    <div class="player-dialog">
+      <div class="player-topline"><div><span class="live-dot"></span><span id="playerTitle">Now playing</span></div><button class="modal-close player-close" data-close="playerModal" aria-label="Close player">×</button></div>
+      <div class="video-wrap"><video id="videoPlayer" controls playsinline crossorigin="anonymous"></video><div class="player-error hidden" id="playerError"></div></div>
+      <div class="player-toolbar">
+        <label>Quality<select id="qualitySelect"></select></label>
+        <label>Subtitles<select id="subtitleSelect"><option value="">Off</option></select></label>
+        <span class="player-format" id="playerFormat">SOURCE</span>
+      </div>
+      <div class="player-footnote">If playback does not start, try another quality/source. Some upstream streams may restrict browser playback.</div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
