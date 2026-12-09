@@ -183,7 +183,8 @@ async function movieboxSearch(title, year = 0, mediaType = "") {
       errors.push(`${new URL(host).hostname}: ${error.message}`);
     }
   }
-  throw new Error(errors[0] || "All MovieBox API hosts failed.");
+  console.warn("MovieBox search failed across configured hosts", JSON.stringify(errors));
+  throw new Error(errors.length ? `All ${errors.length} MovieBox host attempts failed: ${errors.join(" | ")}` : "All MovieBox API hosts failed.");
 }
 
 function parseHeight(value) {
