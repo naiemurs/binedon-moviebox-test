@@ -13,7 +13,8 @@ const GATEWAY_BASES = [
   "https://swapno.duckdns.org"
 ];
 
-let guestTokenCache = { token: "", expiresAt: 0, playerDomain: "https://moviebox.ph" };
+// Match the APK cache model: token and player origin are cached per upstream host.
+const guestTokenCache = new Map();
 
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -54,12 +55,21 @@ function tokenExpiry(token) {
   }
 }
 
-function movieboxHeaders(token = "", playerDomain = "https://moviebox.ph", jsonBody = false) {
+function movieboxHeaders(
+  token = "",
+  playerDomain = "https://moviebox.ph",
+  jsonBody = false,
+  playbackRequest = false
+) {
+  const origin = playerDomain.replace(/\/$/, "");
   const headers = {
-    "accept": "application/json",
-    "user-agent": "Mozilla/5.0 (Linux; Android 11; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
-    "referer": `${playerDomain.replace(/\/$/, "")}/`,
-    "origin": playerDomain.replace(/\/$/, ""),
+    accept: "application/json",
+    // MovieBoxApiClient's JSON API calls use OkHttp's default user agent.
+    "user-agent": playbackRequest
+      ? "Mozilla/5.0 (Linux; Android 11; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+      : "okhttp/4.12.0",
+    referer: `${origin}/`,
+    origin,
     "x-client-info": JSON.stringify({ timezone: "Asia/Dhaka" }),
     "x-request-lang": "en"
   };
@@ -70,16 +80,22 @@ function movieboxHeaders(token = "", playerDomain = "https://moviebox.ph", jsonB
 
 async function harvestGuestToken(host, force = false) {
   const now = Date.now();
-  if (!force && guestTokenCache.token && guestTokenCache.expiresAt > now + 60000) {
-    return guestTokenCache;
-  }
+  const cached = guestTokenCache.get(host);
+  if (!force && cached && cached.expiresAt > now + 60000) return cached;
 
+  // Important: the supplied APK's fetchPlayerDomain() builds a plain GET request
+  // to /media-player/get-domain. It does not attach the player Origin/Referer,
+  // x-client-info, x-request-lang, or Bearer headers at this bootstrap stage.
+  // OkHttp supplies its default User-Agent; mirror that without copying any
+  // app-private signing material.
   const response = await fetch(`${host}/media-player/get-domain`, {
     method: "GET",
-    headers: movieboxHeaders(),
+    headers: { "user-agent": "okhttp/4.12.0" },
     signal: AbortSignal.timeout(12000)
   });
+
   const xUser = response.headers.get("x-user");
+  const responseText = await response.text();
   let token = "";
   if (xUser) {
     try {
@@ -89,24 +105,32 @@ async function harvestGuestToken(host, force = false) {
       token = xUser;
     }
   }
+
   let playerDomain = "https://moviebox.ph";
   try {
-    const payload = await response.json();
+    const payload = responseText ? JSON.parse(responseText) : {};
     const data = payload?.data || payload;
     const candidate = data?.http || data?.set || data?.domain || data?.url;
     if (typeof candidate === "string" && /^https:\/\//i.test(candidate)) playerDomain = candidate;
   } catch {
-    // The x-user response header is the token source; an empty body is allowed.
+    // The APK obtains the guest token from x-user; an empty/non-JSON body is allowed.
   }
+
   if (!response.ok || !token) {
-    throw new Error(`MovieBox guest-token request failed (HTTP ${response.status || 0}).`);
+    const contentType = response.headers.get("content-type") || "unknown";
+    const hasXUser = Boolean(xUser);
+    throw new Error(
+      `MovieBox guest-token request failed (HTTP ${response.status || 0}; content-type=${contentType}; x-user=${hasXUser ? "present" : "missing"}).`
+    );
   }
-  guestTokenCache = {
+
+  const session = {
     token,
     expiresAt: tokenExpiry(token) || now + 10 * 60 * 1000,
     playerDomain
   };
-  return guestTokenCache;
+  guestTokenCache.set(host, session);
+  return session;
 }
 
 async function movieboxRequest(host, path, options = {}, retry = true) {
@@ -116,12 +140,12 @@ async function movieboxRequest(host, path, options = {}, retry = true) {
   const url = `${host}${path}`;
   const response = await fetch(url, {
     method,
-    headers: movieboxHeaders(session.token, session.playerDomain, Boolean(body)),
+    headers: movieboxHeaders(session.token, session.playerDomain, Boolean(body), options.playbackRequest === true),
     body,
     signal: AbortSignal.timeout(12000)
   });
   if ((response.status === 401 || response.status === 403) && retry) {
-    guestTokenCache = { token: "", expiresAt: 0, playerDomain: "https://moviebox.ph" };
+    guestTokenCache.delete(host);
     return movieboxRequest(host, path, options, false);
   }
   const text = await response.text();
@@ -292,7 +316,7 @@ async function movieboxResolve(subjectId, season = 0, episode = 0, detailPath = 
         ep: String(episode)
       });
       if (detailPath) query.set("detailPath", detailPath);
-      const play = await movieboxRequest(host, `/subject/play?${query.toString()}`);
+      const play = await movieboxRequest(host, `/subject/play?${query.toString()}`, { playbackRequest: true });
       const data = play?.data || play;
       let rawStreams = [];
       if (Array.isArray(data?.streams)) rawStreams.push(...data.streams);
@@ -305,7 +329,7 @@ async function movieboxResolve(subjectId, season = 0, episode = 0, detailPath = 
 
       if (!streams.length || !captions.length) {
         try {
-          const download = await movieboxRequest(host, `/subject/download?${query.toString()}`);
+          const download = await movieboxRequest(host, `/subject/download?${query.toString()}`, { playbackRequest: true });
           const downloadData = download?.data || download;
           const more = [
             ...(Array.isArray(downloadData?.streams) ? downloadData.streams : []),
