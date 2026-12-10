@@ -15,6 +15,38 @@ const GATEWAY_BASES = [
 
 // Match the APK cache model: token and player origin are cached per upstream host.
 const guestTokenCache = new Map();
+// Avoid repeatedly hitting mirrors that returned 404/429 or a temporary upstream error.
+const movieboxHostCooldowns = new Map();
+
+function retryAfterMs(value, fallbackMs = 60000) {
+  const raw = String(value || "").trim();
+  if (!raw) return fallbackMs;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.max(1000, Math.min(seconds * 1000, 60 * 60 * 1000));
+  }
+  const date = Date.parse(raw);
+  if (Number.isFinite(date)) {
+    return Math.max(1000, Math.min(date - Date.now(), 60 * 60 * 1000));
+  }
+  return fallbackMs;
+}
+
+function movieboxHostError(message, status = 0, retryMs = 0) {
+  const error = new Error(message);
+  error.status = status;
+  error.retryAfterMs = retryMs;
+  return error;
+}
+
+function setMovieboxHostCooldown(host, waitMs) {
+  if (waitMs > 0) movieboxHostCooldowns.set(host, Date.now() + waitMs);
+}
+
+function getAvailableMovieboxHosts() {
+  const now = Date.now();
+  return MOVIEBOX_HOSTS.filter(host => (movieboxHostCooldowns.get(host) || 0) <= now);
+}
 
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -83,14 +115,16 @@ async function harvestGuestToken(host, force = false) {
   const cached = guestTokenCache.get(host);
   if (!force && cached && cached.expiresAt > now + 60000) return cached;
 
-  // Important: the supplied APK's fetchPlayerDomain() builds a plain GET request
-  // to /media-player/get-domain. It does not attach the player Origin/Referer,
-  // x-client-info, x-request-lang, or Bearer headers at this bootstrap stage.
-  // OkHttp supplies its default User-Agent; mirror that without copying any
-  // app-private signing material.
+  // Guest-token bootstrap must use a clean request with only the native client
+  // User-Agent and the MovieBox player Referer. Do not add Origin, Authorization,
+  // x-client-info, x-request-lang, or browser sec-fetch headers at this stage.
   const response = await fetch(`${host}/media-player/get-domain`, {
     method: "GET",
-    headers: { "user-agent": "okhttp/4.12.0" },
+    headers: {
+      "user-agent": "okhttp/4.12.0",
+      "referer": "https://moviebox.ph/"
+    },
+    cache: "no-store",
     signal: AbortSignal.timeout(12000)
   });
 
@@ -116,14 +150,39 @@ async function harvestGuestToken(host, force = false) {
     // The APK obtains the guest token from x-user; an empty/non-JSON body is allowed.
   }
 
-  if (!response.ok || !token) {
-    const contentType = response.headers.get("content-type") || "unknown";
-    const hasXUser = Boolean(xUser);
-    throw new Error(
-      `MovieBox guest-token request failed (HTTP ${response.status || 0}; content-type=${contentType}; x-user=${hasXUser ? "present" : "missing"}).`
+  if (response.status === 429) {
+    const waitMs = retryAfterMs(response.headers.get("retry-after"));
+    setMovieboxHostCooldown(host, waitMs);
+    throw movieboxHostError(
+      `MovieBox guest-token request was rate-limited (HTTP 429; retry in ${Math.ceil(waitMs / 1000)}s; x-user=${xUser ? "present" : "missing"}).`,
+      429,
+      waitMs
     );
   }
 
+  if (response.status === 404) {
+    const waitMs = 5 * 60 * 1000;
+    setMovieboxHostCooldown(host, waitMs);
+    throw movieboxHostError(
+      `MovieBox guest-token endpoint is unavailable on this mirror (HTTP 404; retry in 300s; x-user=${xUser ? "present" : "missing"}).`,
+      404,
+      waitMs
+    );
+  }
+
+  if (!response.ok || !token) {
+    const contentType = response.headers.get("content-type") || "unknown";
+    const hasXUser = Boolean(xUser);
+    const waitMs = response.status >= 500 ? 30000 : 60000;
+    setMovieboxHostCooldown(host, waitMs);
+    throw movieboxHostError(
+      `MovieBox guest-token request failed (HTTP ${response.status || 0}; content-type=${contentType}; x-user=${hasXUser ? "present" : "missing"}; retry in ${Math.ceil(waitMs / 1000)}s).`,
+      response.status || 0,
+      waitMs
+    );
+  }
+
+  movieboxHostCooldowns.delete(host);
   const session = {
     token,
     expiresAt: tokenExpiry(token) || now + 10 * 60 * 1000,
@@ -151,10 +210,32 @@ async function movieboxRequest(host, path, options = {}, retry = true) {
   const text = await response.text();
   let payload;
   try { payload = text ? JSON.parse(text) : {}; }
-  catch { throw new Error(`MovieBox returned a non-JSON response (HTTP ${response.status}).`); }
+  catch {
+    if (response.status === 429) {
+      const waitMs = retryAfterMs(response.headers.get("retry-after"));
+      setMovieboxHostCooldown(host, waitMs);
+      throw movieboxHostError(`MovieBox returned a non-JSON rate-limit response (HTTP 429; retry in ${Math.ceil(waitMs / 1000)}s).`, 429, waitMs);
+    }
+    if (response.status === 404) {
+      const waitMs = 5 * 60 * 1000;
+      setMovieboxHostCooldown(host, waitMs);
+      throw movieboxHostError("MovieBox API route is unavailable on this mirror (HTTP 404).", 404, waitMs);
+    }
+    throw new Error(`MovieBox returned a non-JSON response (HTTP ${response.status}).`);
+  }
   if (!response.ok) {
     const message = payload?.message || payload?.msg || payload?.error || `HTTP ${response.status}`;
-    throw new Error(`MovieBox API error: ${message}`);
+    if (response.status === 429) {
+      const waitMs = retryAfterMs(response.headers.get("retry-after"));
+      setMovieboxHostCooldown(host, waitMs);
+      throw movieboxHostError(`MovieBox API rate-limited this mirror (retry in ${Math.ceil(waitMs / 1000)}s): ${message}`, 429, waitMs);
+    }
+    if (response.status === 404) {
+      const waitMs = 5 * 60 * 1000;
+      setMovieboxHostCooldown(host, waitMs);
+      throw movieboxHostError(`MovieBox API route is unavailable on this mirror (HTTP 404): ${message}`, 404, waitMs);
+    }
+    throw movieboxHostError(`MovieBox API error: ${message}`, response.status || 0, 0);
   }
   return payload;
 }
@@ -187,7 +268,14 @@ function normalizeMovieBoxSubject(item) {
 
 async function movieboxSearch(title, year = 0, mediaType = "") {
   const errors = [];
-  for (const host of MOVIEBOX_HOSTS) {
+  const hosts = getAvailableMovieboxHosts();
+  if (!hosts.length) {
+    const nextAvailable = Math.min(...MOVIEBOX_HOSTS.map(host => movieboxHostCooldowns.get(host) || Date.now()));
+    const waitSeconds = Math.max(1, Math.ceil((nextAvailable - Date.now()) / 1000));
+    throw new Error(`MovieBox mirrors are temporarily cooling down. Please retry in ${waitSeconds} seconds.`);
+  }
+  let rateLimitError = null;
+  for (const host of hosts) {
     try {
       const payload = await movieboxRequest(host, "/subject/search", {
         method: "POST",
@@ -205,10 +293,20 @@ async function movieboxSearch(title, year = 0, mediaType = "") {
       return { host, results: ranked.slice(0, 16) };
     } catch (error) {
       errors.push(`${new URL(host).hostname}: ${error.message}`);
+      // All mirrors share the upstream service. Once it returns 429, stop the
+      // fan-out instead of immediately sending six more requests from the same Worker.
+      if (error?.status === 429) {
+        rateLimitError = error;
+        break;
+      }
     }
   }
+  if (rateLimitError) {
+    const waitSeconds = Math.max(1, Math.ceil((rateLimitError.retryAfterMs || 60000) / 1000));
+    throw new Error(`MovieBox is rate-limiting guest access. Please wait ${waitSeconds} seconds before trying again. ${rateLimitError.message}`);
+  }
   console.warn("MovieBox search failed across configured hosts", JSON.stringify(errors));
-  throw new Error(errors.length ? `All ${errors.length} MovieBox host attempts failed: ${errors.join(" | ")}` : "All MovieBox API hosts failed.");
+  throw new Error(errors.length ? `All ${errors.length} available MovieBox host attempts failed: ${errors.join(" | ")}` : "All MovieBox API hosts failed.");
 }
 
 function parseHeight(value) {
@@ -308,7 +406,14 @@ async function movieboxResolve(subjectId, season = 0, episode = 0, detailPath = 
   }
 
   const errors = [];
-  for (const host of MOVIEBOX_HOSTS) {
+  const hosts = getAvailableMovieboxHosts();
+  if (!hosts.length) {
+    const nextAvailable = Math.min(...MOVIEBOX_HOSTS.map(host => movieboxHostCooldowns.get(host) || Date.now()));
+    const waitSeconds = Math.max(1, Math.ceil((nextAvailable - Date.now()) / 1000));
+    throw new Error(`MovieBox mirrors are temporarily cooling down. Please retry in ${waitSeconds} seconds.`);
+  }
+  let rateLimitError = null;
+  for (const host of hosts) {
     try {
       const query = new URLSearchParams({
         subjectId: String(subjectId),
@@ -349,7 +454,15 @@ async function movieboxResolve(subjectId, season = 0, episode = 0, detailPath = 
       errors.push(`${new URL(host).hostname}: no playable stream`);
     } catch (error) {
       errors.push(`${new URL(host).hostname}: ${error.message}`);
+      if (error?.status === 429) {
+        rateLimitError = error;
+        break;
+      }
     }
+  }
+  if (rateLimitError) {
+    const waitSeconds = Math.max(1, Math.ceil((rateLimitError.retryAfterMs || 60000) / 1000));
+    throw new Error(`MovieBox is rate-limiting guest access. Please wait ${waitSeconds} seconds before trying again. ${rateLimitError.message}`);
   }
   throw new Error(errors[0] || "MovieBox did not return a playable stream.");
 }
