@@ -280,7 +280,13 @@ const MOVIEBOX_APP_PACKAGE = "com.swapnosteam";
 const MOVIEBOX_SIGNED_INIT_BODY = '{"sourceVersions":[{"sourceType":0}]}';
 const MOVIEBOX_SIGNED_INIT_CONTENT_TYPE = "application/json; charset=utf-8";
 const MOVIEBOX_SIGNED_UA = "okhttp/4.10.0";
-const MOVIEBOX_VAID = crypto.randomUUID();
+// Cloudflare Workers disallow random generation during module initialization.
+// Lazily create one stable per-isolate VAID on the first signed API request.
+let movieboxVaid = "";
+function getMovieboxVaid() {
+  if (!movieboxVaid) movieboxVaid = crypto.randomUUID();
+  return movieboxVaid;
+}
 const movieboxSignedInitCache = new Map();
 const movieboxSignedCooldowns = new Map();
 const movieboxEncoder = new TextEncoder();
@@ -416,7 +422,7 @@ function movieboxSignedHeaders(signature, request) {
     "m-mini-sdk-mode": "online",
     "m-app-pkg": MOVIEBOX_APP_PACKAGE,
     "m-app": MOVIEBOX_APP_PACKAGE,
-    "m-vaid": MOVIEBOX_VAID,
+    "m-vaid": getMovieboxVaid(),
     "m-signature": MOVIEBOX_APP_SIGNATURE_HASH,
     "x-tr-signature": signature,
     "user-agent": MOVIEBOX_SIGNED_UA
